@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="叫車">
+<meta name="robots" content="noindex">
+<title>叫車</title>
+<style>
+  :root { --bg:#fffaf2; --fg:#1d1d1d; --muted:#666; --home:#1f7a3a; --go:#1e4fa3; --warn:#b54708; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; background:var(--bg); color:var(--fg);
+    font-family:-apple-system,"PingFang HK","Heiti TC",sans-serif; }
+  main { max-width:520px; margin:0 auto; padding:calc(env(safe-area-inset-top) + 20px) 18px 32px; }
+  h1 { font-size:30px; margin:4px 0 6px; }
+  .where { font-size:24px; line-height:1.4; margin:0 0 22px; }
+  .where b { font-size:30px; }
+  .status { font-size:22px; color:var(--muted); margin:30px 0; text-align:center; }
+  button.big { display:block; width:100%; min-height:110px; margin:0 0 18px; border:0; border-radius:22px;
+    font-size:34px; font-weight:700; color:#fff; background:var(--go); padding:18px;
+    box-shadow:0 4px 0 rgba(0,0,0,.25); }
+  button.big.home { background:var(--home); }
+  button.big:active { transform:translateY(3px); box-shadow:0 1px 0 rgba(0,0,0,.25); }
+  button.big small { display:block; font-size:20px; font-weight:400; opacity:.9; margin-top:6px; }
+  button.pick { display:block; width:100%; min-height:80px; margin:0 0 14px; border:3px solid #333;
+    border-radius:18px; font-size:28px; background:#fff; color:var(--fg); }
+  .links { display:flex; gap:12px; margin-top:26px; }
+  .links a, .links button { flex:1; text-align:center; font-size:20px; padding:16px 8px; border-radius:14px;
+    border:2px solid #999; background:#fff; color:var(--fg); text-decoration:none; }
+  a.call { display:block; margin-top:26px; min-height:84px; padding:22px 12px; border-radius:20px;
+    background:#d9480f; color:#fff; font-size:30px; font-weight:700; text-align:center; text-decoration:none;
+    box-shadow:0 4px 0 rgba(0,0,0,.25); }
+  .note { font-size:20px; color:var(--warn); background:#fff3e0; border-radius:14px; padding:14px; margin:18px 0; display:none; }
+  .err { font-size:20px; color:#a00; }
+</style>
+</head>
+<body>
+<main id="app"><div class="status">載入中…</div></main>
+<script>
+(() => {
+  // ---- config: read from #c=<base64 JSON>, else from saved copy ----
+  // JSON: {"p":[{"n":"屋企","lat":..,"lng":..,"home":true},...],"r":250,"tel":"+852..."}
+  const KEY = 'ride-config-v1';
+  const app = document.getElementById('app');
+
+  function decode(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(s);
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+  function loadConfig() {
+    const m = location.hash.match(/[#&]c=([^&]+)/);
+    if (m) {
+      try {
+        const cfg = decode(decodeURIComponent(m[1]));
+        try { localStorage.setItem(KEY, JSON.stringify(cfg)); } catch (e) {}
+        return cfg;
+      } catch (e) { /* fall through */ }
+    }
+    try { const s = localStorage.getItem(KEY); if (s) return JSON.parse(s); } catch (e) {}
+    return null;
+  }
+
+  const cfg = loadConfig();
+  if (!cfg || !Array.isArray(cfg.p) || cfg.p.length < 2) {
+    app.innerHTML = '<p class="err">未設定地點。請用 Gary 俾你嘅連結打開。</p>';
+    return;
+  }
+  const places = cfg.p;
+  const RADIUS = cfg.r || 250;               // metres
+  const home = places.find(p => p.home) || places[0];
+
+  // ---- helpers ----
+  function dist(a, b) {                      // haversine, metres
+    const R = 6371000, rad = x => x * Math.PI / 180;
+    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat/2)**2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng/2)**2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  function uberLink(from, to) {
+    const q = [['action','setPickup'],
+      ['pickup[latitude]',from.lat],['pickup[longitude]',from.lng],['pickup[nickname]',from.n],
+      ['dropoff[latitude]',to.lat],['dropoff[longitude]',to.lng],['dropoff[nickname]',to.n]];
+    return 'uber://?' + q.map(([k,v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&');
+  }
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  function footer() {
+    let h = '';
+    if (cfg.tel) h += `<a class="call" href="tel:${esc(cfg.tel)}">📞 ${esc(cfg.telLabel || '搞唔掂打俾阿仔')}</a>`;
+    return h + '<div class="links"><button id="redo">重新定位</button></div>';
+  }
+  function bindFooter() {
+    const r = document.getElementById('redo'); if (r) r.onclick = locate;
+  }
+
+  // ---- screens ----
+  function showRoutes(from, auto) {
+    const dests = from === home ? places.filter(p => p !== home) : [home];
+    let h = `<p class="where">${auto ? '你而家喺' : '上車地點'}：<br><b>${esc(from.n)}</b></p>`;
+    dests.forEach((d, i) => {
+      h += `<button class="big ${d === home ? 'home' : ''}" data-i="${places.indexOf(d)}">`
+         + `${d === home ? '🏠 返屋企' : '去' + esc(d.n)}<small>${esc(from.n)} → ${esc(d.n)}</small></button>`;
+    });
+    h += '<div class="note" id="note">正在打開 Uber…<br>如果問你「打開？」請撳「打開」，然後撳<b>確認</b>叫車。</div>';
+    h += '<button class="pick" id="notHere">我唔係喺呢度</button>' + footer();
+    app.innerHTML = h;
+    app.querySelectorAll('button.big').forEach(b => b.onclick = () => {
+      document.getElementById('note').style.display = 'block';
+      location.href = uberLink(from, places[+b.dataset.i]);
+    });
+    document.getElementById('notHere').onclick = () => showPicker('揀你而家喺邊度：');
+    bindFooter();
+  }
+  function showPicker(msg) {
+    let h = `<p class="where">${esc(msg)}</p>`;
+    places.forEach((p, i) => h += `<button class="pick" data-i="${i}">${p === home ? '🏠 ' : '📍 '}${esc(p.n)}</button>`);
+    h += footer();
+    app.innerHTML = h;
+    app.querySelectorAll('button.pick').forEach(b => b.onclick = () => showRoutes(places[+b.dataset.i], false));
+    bindFooter();
+  }
+
+  function locate() {
+    app.innerHTML = '<div class="status">📍 搵緊你嘅位置…</div>';
+    if (!navigator.geolocation) return showPicker('搵唔到位置，請揀你而家喺邊度：');
+    let done = false;
+    const fail = () => { if (!done) { done = true; showPicker('搵唔到位置，請揀你而家喺邊度：'); } };
+    const timer = setTimeout(fail, 12000);
+    navigator.geolocation.getCurrentPosition(pos => {
+      if (done) return; done = true; clearTimeout(timer);
+      const me = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      let best = null, bestD = Infinity;
+      places.forEach(p => { const d = dist(me, p); if (d < bestD) { bestD = d; best = p; } });
+      // allow for poor GPS accuracy, but cap it
+      const limit = RADIUS + Math.min(pos.coords.accuracy || 0, 300);
+      if (best && bestD <= limit) showRoutes(best, true);
+      else showPicker('你唔喺常去嘅地方附近。請揀上車地點：');
+    }, () => { clearTimeout(timer); fail(); },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  }
+
+  locate();
+})();
+</script>
+</body>
+</html>
