@@ -80,7 +80,26 @@
     const h = Math.sin(dLat/2)**2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng/2)**2;
     return 2 * R * Math.asin(Math.sqrt(h));
   }
+  // Web (m.uber.com) link: honours Uber's own pickup points exactly when the place carries
+  // Uber/Google place data in "u" ({a1,a2,id,src,prov,lat,lng}).
+  function webPlace(p) {
+    const u = p.u || {};
+    const o = { addressLine1: u.a1 || p.n, addressLine2: u.a2 || '' };
+    if (u.id) o.id = u.id;
+    o.source = u.src || 'SEARCH';
+    o.latitude = u.lat != null ? u.lat : p.lat;
+    o.longitude = u.lng != null ? u.lng : p.lng;
+    if (u.prov) o.provider = u.prov;
+    return JSON.stringify(o);
+  }
+  function webLink(from, to) {
+    let s = 'https://m.uber.com/go/product-selection?pickup=' + encodeURIComponent(webPlace(from))
+          + '&drop%5B0%5D=' + encodeURIComponent(webPlace(to));
+    if (cfg.v) s += '&vehicle=' + encodeURIComponent(cfg.v);
+    return s;
+  }
   function uberLink(from, to) {
+    if (cfg.mode === 'web') return webLink(from, to);
     const q = [['action','setPickup'],
       ['pickup[latitude]',from.lat],['pickup[longitude]',from.lng],['pickup[nickname]',from.n],
       ['dropoff[latitude]',to.lat],['dropoff[longitude]',to.lng],['dropoff[nickname]',to.n]];
